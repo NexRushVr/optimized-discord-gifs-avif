@@ -1,5 +1,10 @@
 # optimized-discord-gifs-avif
 
+[![CI](https://github.com/NexRushVr/optimized-discord-gifs-avif/actions/workflows/ci.yml/badge.svg)](https://github.com/NexRushVr/optimized-discord-gifs-avif/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
+![Shells](https://img.shields.io/badge/shells-PowerShell%20%7C%20bash-5391FE)
+
 Turn videos into tiny, crisp, looping **AVIF** clips — the modern replacement for bloated GIFs — and optionally strip their backgrounds. Built around `ffmpeg` + **SVT-AV1**, so it runs on any machine (no GPU required), on **Windows, macOS, and Linux**.
 
 > AVIF plays inline in modern browsers (and many chat apps) as a silent looping animation, at a **fraction of a GIF's size** and far better quality — a 5 MB GIF is often a ~300 KB AVIF. Animated-AVIF support varies by client and version, so check [Compatibility](#compatibility) for where it autoplays today.
@@ -8,6 +13,28 @@ Turn videos into tiny, crisp, looping **AVIF** clips — the modern replacement 
 mp4 / mov / mkv / webm ──▶ avifconvert ──▶ small animated .avif
         transparent cutouts ◀── remove-avif-bg ◀── .avif
 ```
+
+---
+
+## Demo
+
+**Same 3-second clip, GIF vs. AVIF.** (GitHub animates the GIF below; AVIF won't animate here — that's a GitHub renderer limit, not the file — but the size table is the point.)
+
+![demo clip as GIF](docs/demo/demo.gif)
+
+| Format | Settings | Size | vs. GIF |
+|---|---|--:|--:|
+| GIF | palette-optimized | **1555 KB** | — |
+| AVIF | `-Crf 30 -Fps 30` (chat) | **193 KB** | **8.1× smaller** |
+| AVIF | `-Crf 18 -Fps 60` (default/high-q) | **427 KB** | **3.6× smaller** |
+
+*Measured with this repo's `avifconvert` on a `testsrc2` clip (480×270). Real footage with gradients/film grain usually compresses even better.*
+
+**Background removal** (`remove-avif-bg -Mode GreenScreen`) — green keyed out to transparent AVIF:
+
+| Before | After |
+|---|---|
+| ![green screen before](docs/demo/before.png) | ![transparent after](docs/demo/after.png) |
 
 ---
 
@@ -55,7 +82,7 @@ ffmpeg -hide_banner -encoders | grep svtav1     # expect: libsvtav1
 
 ## Install
 
-Pick whichever fits your shell. All three install paths give you the same `avifconvert` / `remove-avif-bg` commands.
+Pick whichever fits your shell. Both install paths give you the same `avifconvert` / `remove-avif-bg` commands.
 
 ### 1. One-line installer
 
@@ -71,16 +98,7 @@ irm https://raw.githubusercontent.com/NexRushVr/optimized-discord-gifs-avif/main
 curl -fsSL https://raw.githubusercontent.com/NexRushVr/optimized-discord-gifs-avif/main/install.sh | bash
 ```
 
-### 2. PowerShell module (works on Windows, macOS, Linux under PowerShell 7+)
-
-> Will be published to the PowerShell Gallery. Until then, use the one-line installer or clone (below).
-
-```powershell
-Install-Module AvifTools -Scope CurrentUser   # once published
-Import-Module AvifTools
-```
-
-### 3. Manual / git clone
+### 2. Manual / git clone
 
 ```bash
 git clone https://github.com/NexRushVr/optimized-discord-gifs-avif.git

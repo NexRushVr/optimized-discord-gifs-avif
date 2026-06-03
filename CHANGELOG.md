@@ -12,7 +12,7 @@ Initial release.
 - `Remove-AvifBackground` / `remove-avif-bg` — background removal for AVIF via color
   keying (green/blue screen) or AI matting (`rembg`); handles stills and animations.
 - Cross-platform PowerShell module `AvifTools` (Windows PowerShell 5.1 and PowerShell 7+
-  on macOS/Linux), PSGallery-ready manifest.
+  on macOS/Linux).
 - Native bash CLIs (`bin/avifconvert`, `bin/remove-avif-bg`) for macOS/Linux.
 - One-line installers `install.ps1` and `install.sh`.
 

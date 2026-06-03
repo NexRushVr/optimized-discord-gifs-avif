@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  lint-bash:
+    name: Lint bash (shellcheck + syntax)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y shellcheck
+          # Fail only on real errors; the scripts use intentional word-splitting.
+          shellcheck --severity=error bin/avifconvert bin/remove-avif-bg install.sh
+      - name: bash -n syntax check
+        run: |
+          bash -n bin/avifconvert
+          bash -n bin/remove-avif-bg
+          bash -n install.sh
+
+  lint-powershell:
+    name: Lint PowerShell (PSScriptAnalyzer + manifest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: PSScriptAnalyzer + Test-ModuleManifest
+        shell: pwsh
+        run: |
+          Set-PSRepository PSGallery -InstallationPolicy Trusted
+          Install-Module PSScriptAnalyzer -Scope CurrentUser -Force
+          # -Path takes a single path; check module tree and the installer separately.
+          $results = @()
+          $results += Invoke-ScriptAnalyzer -Path ./module -Recurse -Severity Error
+          $results += Invoke-ScriptAnalyzer -Path ./install.ps1 -Severity Error
+          if ($results) { $results | Format-Table RuleName, ScriptName, Line, Message -AutoSize; throw "PSScriptAnalyzer found $($results.Count) error(s)." }
+          Test-ModuleManifest ./module/AvifTools/AvifTools.psd1 | Out-Null
+          Write-Host "Manifest OK; no analyzer errors."
+
+  smoke-test:
+    name: Smoke test (real encode)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y ffmpeg
+          ffmpeg -hide_banner -encoders | grep -q libsvtav1 || { echo "ffmpeg lacks libsvtav1"; exit 1; }
+      - name: bash avifconvert produces a valid AVIF
+        run: |
+          mkdir -p ci && cd ci
+          ffmpeg -y -hide_banner -loglevel error -f lavfi -i testsrc=duration=1:size=160x120:rate=30 t.mp4
+          bash ../bin/avifconvert --crf 35 --fps 24 --max-width 120
+          test -f avif-conversions/t.avif
+          file avif-conversions/t.avif | grep -iq avif
+      - name: PowerShell module produces a valid AVIF
+        shell: pwsh
+        run: |
+          Import-Module ./module/AvifTools/AvifTools.psd1 -Force
+          New-Item -ItemType Directory -Force ci-ps | Out-Null
+          ffmpeg -y -hide_banner -loglevel error -f lavfi -i "testsrc=duration=1:size=160x120:rate=30" ci-ps/t.mp4
+          Convert-ToAvif -Path ci-ps/t.mp4 -Crf 35 -Fps 24 -OutputDir ci-ps/out
+          if (-not (Test-Path ci-ps/out/t.avif)) { throw "PowerShell encode produced no output." }
+          Write-Host ("OK: {0} bytes" -f (Get-Item ci-ps/out/t.avif).Length)
