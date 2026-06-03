@@ -1,0 +1,183 @@
+# optimized-discord-gifs-avif
+
+Turn videos into tiny, crisp, looping **AVIF** clips — the modern replacement for bloated GIFs — and optionally strip their backgrounds. Built around `ffmpeg` + **SVT-AV1**, so it runs on any machine (no GPU required), on **Windows, macOS, and Linux**.
+
+> AVIF plays inline in Discord, Slack, and modern browsers as a silent looping animation, at a **fraction of a GIF's size** and far better quality. A 5 MB GIF is often a ~300 KB AVIF.
+
+```
+mp4 / mov / mkv / webm ──▶ avifconvert ──▶ small animated .avif
+        transparent cutouts ◀── remove-avif-bg ◀── .avif
+```
+
+---
+
+## Why AVIF instead of GIF?
+
+| | GIF | AVIF (this tool) |
+|---|---|---|
+| Colors | 256 max (banding) | Full 8-bit+, no banding |
+| File size | Huge | Often **5–20× smaller** |
+| Alpha / transparency | 1-bit, jagged | Smooth alpha channel |
+| Discord / browser inline playback | ✅ | ✅ |
+| Encoder | — | SVT-AV1 (CPU, fast, no GPU needed) |
+
+If you share reaction clips, emotes, screen captures, or green-screen overlays, AVIF gives you the same "drop it in chat and it just plays" experience with dramatically smaller files.
+
+---
+
+## What's in the box
+
+Two commands, available both as a **PowerShell module** (cross-platform) and as **native bash scripts** (macOS / Linux):
+
+| Command | What it does |
+|---|---|
+| **`avifconvert`** (`Convert-ToAvif`) | Batch-encode videos to animated AVIF with SVT-AV1. Quality, fps, speed, and max-width controls. |
+| **`remove-avif-bg`** (`Remove-AvifBackground`) | Remove backgrounds from AVIF → transparent AVIF/PNG. Color-key (green screen) **or** AI matting via `rembg`. Handles stills and animations. |
+
+---
+
+## Requirements
+
+| Tool | Needed for | Install |
+|---|---|---|
+| **ffmpeg** (with `libsvtav1`) | everything | macOS: `brew install ffmpeg` · Windows: `winget install Gyan.FFmpeg` · Linux: distro package |
+| **ImageMagick** (`magick`) | `remove-avif-bg` | macOS: `brew install imagemagick` · Windows: `winget install ImageMagick.ImageMagick` |
+| **rembg** (optional) | AI background removal | `pip install "rembg[cpu,cli]"` |
+| **PowerShell 7+** (optional) | module on macOS/Linux | `brew install powershell` |
+
+Verify your ffmpeg has the AV1 encoder:
+
+```bash
+ffmpeg -hide_banner -encoders | grep svtav1     # expect: libsvtav1
+```
+
+---
+
+## Install
+
+Pick whichever fits your shell. All three install paths give you the same `avifconvert` / `remove-avif-bg` commands.
+
+### 1. One-line installer
+
+**Windows / PowerShell** (installs the module + wires your profile):
+
+```powershell
+irm https://raw.githubusercontent.com/NexRushVr/optimized-discord-gifs-avif/main/install.ps1 | iex
+```
+
+**macOS / Linux** (installs the bash CLIs into `~/.local/bin`):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/NexRushVr/optimized-discord-gifs-avif/main/install.sh | bash
+```
+
+### 2. PowerShell module (works on Windows, macOS, Linux under PowerShell 7+)
+
+> Will be published to the PowerShell Gallery. Until then, use the one-line installer or clone (below).
+
+```powershell
+Install-Module AvifTools -Scope CurrentUser   # once published
+Import-Module AvifTools
+```
+
+### 3. Manual / git clone
+
+```bash
+git clone https://github.com/NexRushVr/optimized-discord-gifs-avif.git
+cd optimized-discord-gifs-avif
+```
+
+- **PowerShell:** `Import-Module ./module/AvifTools/AvifTools.psd1`
+- **macOS/Linux:** add `bin/` to your PATH, or copy `bin/avifconvert` and `bin/remove-avif-bg` into `~/.local/bin` (`chmod +x` them).
+
+---
+
+## Usage
+
+### Convert videos → AVIF
+
+```powershell
+# PowerShell
+avifconvert                                  # every video in the current folder, defaults
+avifconvert -Crf 30 -Fps 30 -MaxWidth 480    # smaller Discord-friendly clips
+avifconvert -Preset 8 -OutputDir out clip.mov
+Get-ChildItem *.mov | avifconvert            # pipe specific files
+```
+
+```bash
+# macOS / Linux
+avifconvert                                  # every video in the current folder
+avifconvert --crf 30 --fps 30 --max-width 480
+avifconvert --preset 8 -o out clip1.mov clip2.mp4
+```
+
+**Options**
+
+| PowerShell | bash | Default | Meaning |
+|---|---|---|---|
+| `-Crf` | `--crf` | 18 | SVT-AV1 quality; lower = better/bigger. 24–35 = "good for chat". |
+| `-Fps` | `--fps` | 60 | Output frame rate. |
+| `-Preset` | `--preset` | 4 | Speed/quality 0 (best) … 12 (fastest). 6–8 for batches. |
+| `-MaxWidth` | `--max-width` | off | Downscale so width ≤ N px (keeps aspect; never upscales). |
+| `-OutputDir` | `-o/--out` | `avif-conversions` | Output folder. |
+| `-Recurse` | `-r/--recurse` | off | Descend into subfolders. |
+| `-Force` | `-f/--force` | off | Overwrite existing outputs. |
+
+### Remove backgrounds → transparent AVIF
+
+```powershell
+# Green/blue screen (no extra deps) — auto-samples the corner pixel
+remove-avif-bg -Mode GreenScreen
+remove-avif-bg -Mode GreenScreen -Color '#00FF00' -Fuzz 10 -Despill
+
+# AI matting for arbitrary backgrounds (needs rembg)
+remove-avif-bg -Mode AI
+```
+
+```bash
+remove-avif-bg --mode GreenScreen --color '#00FF00' --fuzz 10 --despill
+remove-avif-bg --mode AI
+```
+
+`Auto` (default) uses `rembg` if it's installed, otherwise falls back to color keying. Both stills and animated AVIFs are supported.
+
+---
+
+## Adding it to your shell profile
+
+So the commands are always available in new sessions:
+
+**Windows PowerShell** — `notepad $PROFILE`, add:
+
+```powershell
+Import-Module AvifTools
+```
+
+**macOS / Linux (zsh/bash)** — the bash installer puts the scripts in `~/.local/bin`. If that isn't on your PATH yet, add to `~/.zshrc` or `~/.bashrc`:
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+---
+
+## How it works
+
+- **Encoding:** `ffmpeg -c:v libsvtav1 -crf <q> -preset <p> -svtav1-params tune=0:fast-decode=1`, with `format=yuv420p` and an optional `scale` filter. Audio is dropped (`-an`) since AVIF is silent.
+- **Color keying:** `ffmpeg` `colorkey`/`chromakey` filters (+ optional `despill`), encoded to AVIF with an alpha channel (`yuva420p`).
+- **AI matting:** frames are extracted, run through `rembg`, and re-encoded as an animated AVIF.
+
+---
+
+## Troubleshooting
+
+- **`Unknown encoder 'libsvtav1'`** — your ffmpeg build lacks SVT-AV1. Reinstall a full build (`brew install ffmpeg`, `winget install Gyan.FFmpeg`).
+- **`'magick' not found`** — install ImageMagick (only needed for `remove-avif-bg`).
+- **AVIF won't preview in Explorer/Finder** — that's an OS thumbnailer gap, not a bad file; it still plays in Discord/browsers.
+- **`rembg` not found in AI mode** — `pip install "rembg[cpu,cli]"`, or set `$env:REMBG_EXE` to its path.
+
+---
+
+## License
+
+[MIT](LICENSE) © NexRush

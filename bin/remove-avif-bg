@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+# remove-avif-bg — remove backgrounds from AVIF images/animations -> transparent AVIF/PNG.
+# macOS / Linux native version. (Windows users: use the AvifTools PowerShell module.)
+#
+# Strategies:
+#   GreenScreen : ffmpeg colorkey/chromakey for solid-color backgrounds (no extra deps)
+#   AI          : rembg matting for arbitrary backgrounds (needs the `rembg` CLI)
+#   Auto        : use rembg if present, else fall back to color keying
+#
+# Requires: ImageMagick (`magick`), ffmpeg; optionally rembg (`pip install "rembg[cpu,cli]"`)
+set -euo pipefail
+
+MODE="Auto"
+INDIR="."
+OUTDIR="avif-cutout"
+RECURSE=0
+COLOR="auto"
+FUZZ=6
+SAMPLE_X=0
+SAMPLE_Y=0
+KEYER="colorkey"
+BLEND="0.05"
+DESPILL=0
+DESPILL_TYPE="green"
+DESPILL_MIX="0.5"
+DESPILL_EXPAND="0.0"
+OUTFMT="avif"
+MODEL="isnet-general-use"
+OVERWRITE=0
+KEEP_TEMP=0
+
+usage() {
+  cat <<'EOF'
+remove-avif-bg — remove backgrounds from AVIF -> transparent AVIF/PNG
+
+USAGE:
+  remove-avif-bg [options]
+
+OPTIONS:
+  --mode MODE       Auto | GreenScreen | AI            (default Auto)
+  --input DIR       Folder with .avif files            (default .)
+  -o, --out DIR     Output directory                   (default avif-cutout)
+  -r, --recurse     Recurse into subdirectories
+  --color HEX|auto  Key color for GreenScreen mode     (default auto = sample pixel)
+  --fuzz N          Color match tolerance 0-100        (default 6)
+  --keyer K         colorkey | chromakey               (default colorkey)
+  --blend B         Edge blend 0-1                      (default 0.05)
+  --despill         Enable green/blue despill
+  --format FMT      avif | png                          (default avif)
+  --model NAME      rembg model for AI mode             (default isnet-general-use)
+  --overwrite       Overwrite existing outputs
+  -h, --help        Show this help
+
+EXAMPLES:
+  remove-avif-bg --mode GreenScreen --color '#00FF00'
+  remove-avif-bg --mode AI
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --mode)     MODE="$2"; shift 2 ;;
+    --input)    INDIR="$2"; shift 2 ;;
+    -o|--out)   OUTDIR="$2"; shift 2 ;;
+    -r|--recurse) RECURSE=1; shift ;;
+    --color)    COLOR="$2"; shift 2 ;;
+    --fuzz)     FUZZ="$2"; shift 2 ;;
+    --keyer)    KEYER="$2"; shift 2 ;;
+    --blend)    BLEND="$2"; shift 2 ;;
+    --despill)  DESPILL=1; shift ;;
+    --format)   OUTFMT="$2"; shift 2 ;;
+    --model)    MODEL="$2"; shift 2 ;;
+    --overwrite) OVERWRITE=1; shift ;;
+    --keep-temp) KEEP_TEMP=1; shift ;;
+    -h|--help)  usage; exit 0 ;;
+    -*) echo "Unknown option: $1" >&2; usage; exit 2 ;;
+    *)  echo "Unexpected argument: $1" >&2; usage; exit 2 ;;
+  esac
+done
+
+command -v magick >/dev/null 2>&1 || { echo "Error: 'magick' (ImageMagick) not found on PATH." >&2; exit 1; }
+
+# Resolve rembg if needed.
+REMBG=""
+resolve_rembg() {
+  if [[ -n "${REMBG_EXE:-}" && -x "${REMBG_EXE}" ]]; then REMBG="$REMBG_EXE"; return 0; fi
+  if command -v rembg >/dev/null 2>&1; then REMBG="$(command -v rembg)"; return 0; fi
+  local local_venv
+  local_venv="$(dirname "$0")/.venv/bin/rembg"
+  if [[ -x "$local_venv" ]]; then REMBG="$local_venv"; return 0; fi
+  return 1
+}
+
+USE_AI=0
+case "$MODE" in
+  AI)
+    resolve_rembg || { echo "Error: --mode AI requires the 'rembg' CLI. Install: pip install \"rembg[cpu,cli]\"" >&2; exit 1; }
+    USE_AI=1 ;;
+  Auto)
+    if resolve_rembg; then USE_AI=1; fi ;;
+  GreenScreen) USE_AI=0 ;;
+  *) echo "Invalid --mode: $MODE (Auto|GreenScreen|AI)" >&2; exit 2 ;;
+esac
+
+mkdir -p "$OUTDIR"
+
+# Collect .avif inputs.
+declare -a FILES=()
+depth=(); [[ $RECURSE -eq 0 ]] && depth=(-maxdepth 1)
+while IFS= read -r -d '' f; do FILES+=("$f"); done < <(
+  find "$INDIR" "${depth[@]}" -type f -iname '*.avif' -print0
+)
+if [[ ${#FILES[@]} -eq 0 ]]; then
+  echo "No .avif files found in: $INDIR"
+  exit 0
+fi
+
+norm_hex() {
+  local h="${1#\#}"
+  if [[ ! "$h" =~ ^[0-9a-fA-F]{6}$ ]]; then
+    echo "Color must be a 6-digit hex like #00FF00" >&2; exit 2
+  fi
+  echo "${h,,}"
+}
+
+frame_count() {
+  ffprobe -hide_banner -loglevel error -select_streams v:0 \
+    -show_entries stream=nb_frames -of csv=p=0 "$1" 2>/dev/null | head -1
+}
+frame_rate() {
+  ffprobe -hide_banner -loglevel error -select_streams v:0 \
+    -show_entries stream=avg_frame_rate -of csv=p=0 "$1" 2>/dev/null | head -1
+}
+
+start=$(date +%s)
+echo "Start: $(date '+%Y-%m-%d %H:%M:%S')"
+total=0
+skipped=0
+
+for f in "${FILES[@]}"; do
+  base="$(basename "$f")"; base="${base%.*}"
+  out="$OUTDIR/$base.$OUTFMT"
+
+  if [[ -e "$out" && $OVERWRITE -eq 0 ]]; then
+    echo "Skipping (exists): $out"; skipped=$((skipped+1)); continue
+  fi
+
+  nb="$(frame_count "$f")"; [[ -z "$nb" || "$nb" == "N/A" ]] && nb=1
+  animated=0; [[ "$nb" -gt 1 ]] && animated=1
+
+  if [[ $USE_AI -eq 0 ]]; then
+    command -v ffmpeg >/dev/null 2>&1 || { echo "Error: 'ffmpeg' not found on PATH." >&2; exit 1; }
+    if [[ "$COLOR" == "auto" ]]; then
+      keyhex="$(magick "$f" -format "%[hex:p{$SAMPLE_X,$SAMPLE_Y}]" info: | tr -d '#' | tr 'A-F' 'a-f' | cut -c1-6)"
+    else
+      keyhex="$(norm_hex "$COLOR")"
+    fi
+    similarity="$(awk "BEGIN{printf \"%.3f\", $FUZZ/100.0}")"
+    keyfilter="$KEYER=0x$keyhex:$similarity:$BLEND"
+    [[ $DESPILL -eq 1 ]] && keyfilter="$keyfilter,despill=type=$DESPILL_TYPE:mix=$DESPILL_MIX:expand=$DESPILL_EXPAND"
+
+    if [[ $animated -eq 1 ]]; then
+      ffmpeg -y -hide_banner -loglevel error -i "$f" -vf "$keyfilter" \
+        -pix_fmt yuva420p -c:v libsvtav1 -crf 28 -preset 6 "$out"
+    else
+      tmp="$(mktemp -t avifbg.XXXXXX).png"
+      ffmpeg -y -hide_banner -loglevel error -i "$f" -vf "$keyfilter" -frames:v 1 "$tmp"
+      if [[ "$OUTFMT" == "avif" ]]; then magick "$tmp" "$out"; else mv -f "$tmp" "$out"; fi
+      [[ $KEEP_TEMP -eq 0 ]] && rm -f "$tmp"
+    fi
+  else
+    rembg_args=(-m "$MODEL" -a -ppm)
+    if [[ $animated -eq 0 ]]; then
+      tin="$(mktemp -t avifbg.XXXXXX).png"; tout="$(mktemp -t avifbg.XXXXXX).png"
+      magick "$f" "$tin"
+      "$REMBG" i "${rembg_args[@]}" "$tin" "$tout"
+      if [[ "$OUTFMT" == "avif" ]]; then magick "$tout" "$out"; else mv -f "$tout" "$out"; fi
+      [[ $KEEP_TEMP -eq 0 ]] && rm -f "$tin" "$tout"
+    else
+      din="$(mktemp -d -t avifin.XXXXXX)"; dout="$(mktemp -d -t avifout.XXXXXX)"
+      ffmpeg -y -hide_banner -loglevel error -i "$f" -vsync 0 "$din/frame_%06d.png"
+      "$REMBG" p "${rembg_args[@]}" "$din" "$dout"
+      fps="$(frame_rate "$f")"; [[ -z "$fps" || "$fps" == "0/0" ]] && fps="30"
+      ffmpeg -y -hide_banner -loglevel error -framerate "$fps" -i "$dout/frame_%06d.png" \
+        -pix_fmt yuva420p -c:v libsvtav1 -crf 28 -preset 6 "$out"
+      [[ $KEEP_TEMP -eq 0 ]] && rm -rf "$din" "$dout"
+    fi
+  fi
+
+  echo "Wrote: $out"
+  total=$((total+1))
+done
+
+echo "End:   $(date '+%Y-%m-%d %H:%M:%S')"
+echo "Elapsed seconds: $(( $(date +%s) - start ))"
+echo "Files processed: $total (skipped $skipped)"
+echo "Output dir: $OUTDIR"

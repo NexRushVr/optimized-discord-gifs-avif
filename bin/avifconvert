@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# avifconvert — batch-encode videos (mp4/mov/mkv/webm) to small animated AVIF using SVT-AV1.
+# macOS / Linux native version. (Windows users: use the AvifTools PowerShell module.)
+#
+# Requires: ffmpeg built with libsvtav1  (macOS: `brew install ffmpeg`)
+set -euo pipefail
+
+FPS=60
+CRF=18
+PRESET=4
+OUTDIR="avif-conversions"
+MAXWIDTH=0
+RECURSE=0
+FORCE=0
+declare -a INPUTS=()
+
+usage() {
+  cat <<'EOF'
+avifconvert — convert videos to small animated AVIF (Discord/web friendly)
+
+USAGE:
+  avifconvert [options] [paths...]
+
+OPTIONS:
+  --fps N         Output frame rate (default 60)
+  --crf N         SVT-AV1 quality, lower = better/bigger (default 18)
+  --preset N      Speed/quality 0=best..12=fastest (default 4)
+  --max-width N   Downscale so width <= N px (keeps aspect; never upscales)
+  -o, --out DIR   Output directory (default avif-conversions)
+  -r, --recurse   Recurse into subdirectories
+  -f, --force     Overwrite existing .avif outputs
+  -h, --help      Show this help
+
+PATHS:
+  Files or directories. Defaults to the current directory.
+
+EXAMPLES:
+  avifconvert
+  avifconvert --crf 30 --fps 30 --max-width 480
+  avifconvert -o out --preset 8 clip1.mov clip2.mp4
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --fps)       FPS="$2"; shift 2 ;;
+    --crf)       CRF="$2"; shift 2 ;;
+    --preset)    PRESET="$2"; shift 2 ;;
+    --max-width) MAXWIDTH="$2"; shift 2 ;;
+    -o|--out)    OUTDIR="$2"; shift 2 ;;
+    -r|--recurse) RECURSE=1; shift ;;
+    -f|--force)  FORCE=1; shift ;;
+    -h|--help)   usage; exit 0 ;;
+    --) shift; while [[ $# -gt 0 ]]; do INPUTS+=("$1"); shift; done ;;
+    -*) echo "Unknown option: $1" >&2; usage; exit 2 ;;
+    *)  INPUTS+=("$1"); shift ;;
+  esac
+done
+
+command -v ffmpeg >/dev/null 2>&1 || { echo "Error: 'ffmpeg' not found on PATH." >&2; exit 1; }
+
+[[ ${#INPUTS[@]} -eq 0 ]] && INPUTS=(".")
+
+mkdir -p "$OUTDIR"
+
+fmt_dur() { printf '%02d:%02d:%02d' $(( $1/3600 )) $(( ($1%3600)/60 )) $(( $1%60 )); }
+
+# Gather input files.
+declare -a FILES=()
+collect() {
+  local p="$1"
+  if [[ -d "$p" ]]; then
+    local depth=()
+    [[ $RECURSE -eq 0 ]] && depth=(-maxdepth 1)
+    while IFS= read -r -d '' f; do FILES+=("$f"); done < <(
+      find "$p" "${depth[@]}" -type f \
+        \( -iname '*.mp4' -o -iname '*.mov' -o -iname '*.mkv' -o -iname '*.webm' \) -print0
+    )
+  elif [[ -f "$p" ]]; then
+    FILES+=("$p")
+  else
+    echo "Not found: $p" >&2
+  fi
+}
+for p in "${INPUTS[@]}"; do collect "$p"; done
+
+if [[ ${#FILES[@]} -eq 0 ]]; then
+  echo "No mp4/mov/mkv/webm files found."
+  exit 0
+fi
+
+overall_start=$(date +%s)
+echo "Start: $(date '+%Y-%m-%d %H:%M:%S')"
+converted=0
+skipped=0
+
+for f in "${FILES[@]}"; do
+  base="$(basename "$f")"; base="${base%.*}"
+  out="$OUTDIR/$base.avif"
+
+  if [[ -e "$out" && $FORCE -eq 0 ]]; then
+    echo "Skipping (already exists): $out"
+    skipped=$((skipped+1))
+    continue
+  fi
+
+  vf="fps=$FPS"
+  if [[ "$MAXWIDTH" -gt 0 ]]; then
+    vf="$vf,scale='min($MAXWIDTH,iw)':-2"
+  fi
+  vf="$vf,format=yuv420p"
+
+  file_start=$(date +%s)
+  echo "Converting: $(basename "$f") -> $out"
+  ffmpeg -y -hide_banner -loglevel error \
+    -i "$f" -an \
+    -vf "$vf" \
+    -c:v libsvtav1 -preset "$PRESET" -crf "$CRF" -b:v 0 \
+    -svtav1-params "tune=0:fast-decode=1" \
+    "$out"
+  echo "Finished: $out (elapsed $(fmt_dur $(( $(date +%s) - file_start )) ))"
+  converted=$((converted+1))
+done
+
+echo "End:   $(date '+%Y-%m-%d %H:%M:%S')"
+echo "Total elapsed: $(fmt_dur $(( $(date +%s) - overall_start )) )"
+echo "Files converted: $converted (skipped $skipped)"
+echo "Done! Files saved to: $OUTDIR"

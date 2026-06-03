@@ -1,0 +1,24 @@
+# Conversion outputs (default folders the tools write to)
+avif-conversions/
+avif-cutout/
+*_frames/
+
+# Local Python env for rembg
+.venv/
+__pycache__/
+
+# Sample / scratch media — don't commit large binaries
+samples/*.mp4
+samples/*.mov
+samples/*.mkv
+samples/*.avif
+*.tmp
+
+# OS cruft
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editor
+.vscode/
+.idea/
