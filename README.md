@@ -2,7 +2,7 @@
 
 Turn videos into tiny, crisp, looping **AVIF** clips — the modern replacement for bloated GIFs — and optionally strip their backgrounds. Built around `ffmpeg` + **SVT-AV1**, so it runs on any machine (no GPU required), on **Windows, macOS, and Linux**.
 
-> AVIF plays inline in Discord, Slack, and modern browsers as a silent looping animation, at a **fraction of a GIF's size** and far better quality. A 5 MB GIF is often a ~300 KB AVIF.
+> AVIF plays inline in modern browsers (and many chat apps) as a silent looping animation, at a **fraction of a GIF's size** and far better quality — a 5 MB GIF is often a ~300 KB AVIF. Animated-AVIF support varies by client and version, so check [Compatibility](#compatibility) for where it autoplays today.
 
 ```
 mp4 / mov / mkv / webm ──▶ avifconvert ──▶ small animated .avif
@@ -117,7 +117,7 @@ avifconvert --preset 8 -o out clip1.mov clip2.mp4
 |---|---|---|---|
 | `-Crf` | `--crf` | 18 | SVT-AV1 quality; lower = better/bigger. 24–35 = "good for chat". |
 | `-Fps` | `--fps` | 60 | Output frame rate. |
-| `-Preset` | `--preset` | 4 | Speed/quality 0 (best) … 12 (fastest). 6–8 for batches. |
+| `-Preset` | `--preset` | 4 | Speed/quality 0 (best) … 13 (fastest). 6–8 for batches. |
 | `-MaxWidth` | `--max-width` | off | Downscale so width ≤ N px (keeps aspect; never upscales). |
 | `-OutputDir` | `-o/--out` | `avif-conversions` | Output folder. |
 | `-Recurse` | `-r/--recurse` | off | Descend into subfolders. |
@@ -169,12 +169,27 @@ export PATH="$HOME/.local/bin:$PATH"
 
 ---
 
+## Compatibility
+
+Where an **animated** AVIF autoplays inline (as of 2026 — verify for your client/version):
+
+| Target | Animated AVIF inline |
+|---|---|
+| Chrome / Edge / Firefox | ✅ |
+| Safari | ⚠️ recent versions only |
+| Discord (web / desktop) | ⚠️ varies by version; may show first frame |
+| Discord (mobile) | ⚠️ inconsistent |
+| GitHub markdown | ❌ (shows static frame) — commit a PNG/GIF for demos |
+
+If a target doesn't animate AVIF yet, the file still opens/plays in any modern browser. Static AVIF (single frame) support is broader than animated.
+
 ## Troubleshooting
 
 - **`Unknown encoder 'libsvtav1'`** — your ffmpeg build lacks SVT-AV1. Reinstall a full build (`brew install ffmpeg`, `winget install Gyan.FFmpeg`).
 - **`'magick' not found`** — install ImageMagick (only needed for `remove-avif-bg`).
-- **AVIF won't preview in Explorer/Finder** — that's an OS thumbnailer gap, not a bad file; it still plays in Discord/browsers.
-- **`rembg` not found in AI mode** — `pip install "rembg[cpu,cli]"`, or set `$env:REMBG_EXE` to its path.
+- **ImageMagick can't write AVIF** — it needs an AVIF delegate (libheif). Check with `magick -list format | grep -i avif` (expect `AVIF  rw`). If missing, install a build with HEIF support (`brew install imagemagick` includes it).
+- **AVIF won't preview in Explorer/Finder** — that's an OS thumbnailer gap, not a bad file; it still plays in modern browsers.
+- **`rembg` not found in AI mode** — `pip install "rembg[cpu,cli]"`, or set `$env:REMBG_EXE` to its path. First run downloads model weights (needs network) and the install pulls a large ONNX/torch stack.
 
 ---
 

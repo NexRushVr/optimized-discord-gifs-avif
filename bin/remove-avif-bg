@@ -104,12 +104,14 @@ esac
 
 mkdir -p "$OUTDIR"
 
-# Collect .avif inputs.
+# Collect .avif inputs. (Separate find calls avoid an empty-array expansion
+# that is unbound under set -u on bash 3.2.)
 declare -a FILES=()
-depth=(); [[ $RECURSE -eq 0 ]] && depth=(-maxdepth 1)
-while IFS= read -r -d '' f; do FILES+=("$f"); done < <(
-  find "$INDIR" "${depth[@]}" -type f -iname '*.avif' -print0
-)
+if [[ $RECURSE -eq 1 ]]; then
+  while IFS= read -r -d '' f; do FILES+=("$f"); done < <(find "$INDIR" -type f -iname '*.avif' -print0)
+else
+  while IFS= read -r -d '' f; do FILES+=("$f"); done < <(find "$INDIR" -maxdepth 1 -type f -iname '*.avif' -print0)
+fi
 if [[ ${#FILES[@]} -eq 0 ]]; then
   echo "No .avif files found in: $INDIR"
   exit 0
@@ -120,17 +122,29 @@ norm_hex() {
   if [[ ! "$h" =~ ^[0-9a-fA-F]{6}$ ]]; then
     echo "Color must be a 6-digit hex like #00FF00" >&2; exit 2
   fi
-  echo "${h,,}"
+  # tr (not ${h,,}) so this works on macOS's stock bash 3.2.
+  printf '%s' "$h" | tr 'A-F' 'a-f'
 }
 
+# Frame count. AVIF/AV1 often report nb_frames=N/A; fall back to counting
+# decoded frames so animated clips aren't mistaken for stills.
 frame_count() {
-  ffprobe -hide_banner -loglevel error -select_streams v:0 \
-    -show_entries stream=nb_frames -of csv=p=0 "$1" 2>/dev/null | head -1
+  local n
+  n="$(ffprobe -v error -select_streams v:0 -show_entries stream=nb_frames -of csv=p=0 "$1" 2>/dev/null || true)"
+  if [[ -z "$n" || "$n" == "N/A" ]]; then
+    n="$(ffprobe -v error -select_streams v:0 -count_frames -show_entries stream=nb_read_frames -of csv=p=0 "$1" 2>/dev/null || true)"
+  fi
+  [[ -z "$n" || "$n" == "N/A" ]] && n=1
+  printf '%s' "$n"
 }
 frame_rate() {
-  ffprobe -hide_banner -loglevel error -select_streams v:0 \
-    -show_entries stream=avg_frame_rate -of csv=p=0 "$1" 2>/dev/null | head -1
+  ffprobe -v error -select_streams v:0 -show_entries stream=avg_frame_rate -of csv=p=0 "$1" 2>/dev/null || true
 }
+
+# Unique temp path with the given extension (no leaked extension-less file).
+TMPROOT="${TMPDIR:-/tmp}"
+_tmpn=0
+newtmp() { _tmpn=$((_tmpn+1)); printf '%s/avifbg.%s.%s%s' "$TMPROOT" "$$" "${_tmpn}" "${1:-}"; }
 
 start=$(date +%s)
 echo "Start: $(date '+%Y-%m-%d %H:%M:%S')"
@@ -145,7 +159,7 @@ for f in "${FILES[@]}"; do
     echo "Skipping (exists): $out"; skipped=$((skipped+1)); continue
   fi
 
-  nb="$(frame_count "$f")"; [[ -z "$nb" || "$nb" == "N/A" ]] && nb=1
+  nb="$(frame_count "$f")"
   animated=0; [[ "$nb" -gt 1 ]] && animated=1
 
   if [[ $USE_AI -eq 0 ]]; then
@@ -163,7 +177,7 @@ for f in "${FILES[@]}"; do
       ffmpeg -y -hide_banner -loglevel error -i "$f" -vf "$keyfilter" \
         -pix_fmt yuva420p -c:v libsvtav1 -crf 28 -preset 6 "$out"
     else
-      tmp="$(mktemp -t avifbg.XXXXXX).png"
+      tmp="$(newtmp .png)"
       ffmpeg -y -hide_banner -loglevel error -i "$f" -vf "$keyfilter" -frames:v 1 "$tmp"
       if [[ "$OUTFMT" == "avif" ]]; then magick "$tmp" "$out"; else mv -f "$tmp" "$out"; fi
       [[ $KEEP_TEMP -eq 0 ]] && rm -f "$tmp"
@@ -171,7 +185,7 @@ for f in "${FILES[@]}"; do
   else
     rembg_args=(-m "$MODEL" -a -ppm)
     if [[ $animated -eq 0 ]]; then
-      tin="$(mktemp -t avifbg.XXXXXX).png"; tout="$(mktemp -t avifbg.XXXXXX).png"
+      tin="$(newtmp .png)"; tout="$(newtmp .png)"
       magick "$f" "$tin"
       "$REMBG" i "${rembg_args[@]}" "$tin" "$tout"
       if [[ "$OUTFMT" == "avif" ]]; then magick "$tout" "$out"; else mv -f "$tout" "$out"; fi
@@ -180,9 +194,16 @@ for f in "${FILES[@]}"; do
       din="$(mktemp -d -t avifin.XXXXXX)"; dout="$(mktemp -d -t avifout.XXXXXX)"
       ffmpeg -y -hide_banner -loglevel error -i "$f" -vsync 0 "$din/frame_%06d.png"
       "$REMBG" p "${rembg_args[@]}" "$din" "$dout"
-      fps="$(frame_rate "$f")"; [[ -z "$fps" || "$fps" == "0/0" ]] && fps="30"
-      ffmpeg -y -hide_banner -loglevel error -framerate "$fps" -i "$dout/frame_%06d.png" \
-        -pix_fmt yuva420p -c:v libsvtav1 -crf 28 -preset 6 "$out"
+      if [[ "$OUTFMT" != "avif" ]]; then
+        # PNG output: keep the transparent frame sequence in a folder.
+        seqdir="$OUTDIR/${base}_frames"; mkdir -p "$seqdir"
+        cp -f "$dout"/*.png "$seqdir"/ 2>/dev/null || true
+        out="$seqdir"
+      else
+        fps="$(frame_rate "$f")"; [[ -z "$fps" || "$fps" == "0/0" ]] && fps="30"
+        ffmpeg -y -hide_banner -loglevel error -framerate "$fps" -i "$dout/frame_%06d.png" \
+          -pix_fmt yuva420p -c:v libsvtav1 -crf 28 -preset 6 "$out"
+      fi
       [[ $KEEP_TEMP -eq 0 ]] && rm -rf "$din" "$dout"
     fi
   fi

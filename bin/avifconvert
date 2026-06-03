@@ -24,7 +24,7 @@ USAGE:
 OPTIONS:
   --fps N         Output frame rate (default 60)
   --crf N         SVT-AV1 quality, lower = better/bigger (default 18)
-  --preset N      Speed/quality 0=best..12=fastest (default 4)
+  --preset N      Speed/quality 0=best..13=fastest (default 4)
   --max-width N   Downscale so width <= N px (keeps aspect; never upscales)
   -o, --out DIR   Output directory (default avif-conversions)
   -r, --recurse   Recurse into subdirectories
@@ -70,12 +70,15 @@ declare -a FILES=()
 collect() {
   local p="$1"
   if [[ -d "$p" ]]; then
-    local depth=()
-    [[ $RECURSE -eq 0 ]] && depth=(-maxdepth 1)
-    while IFS= read -r -d '' f; do FILES+=("$f"); done < <(
-      find "$p" "${depth[@]}" -type f \
-        \( -iname '*.mp4' -o -iname '*.mov' -o -iname '*.mkv' -o -iname '*.webm' \) -print0
-    )
+    # Separate calls avoid an empty-array expansion that is unbound under
+    # set -u on bash 3.2 (macOS).
+    if [[ $RECURSE -eq 1 ]]; then
+      while IFS= read -r -d '' f; do FILES+=("$f"); done < <(
+        find "$p" -type f \( -iname '*.mp4' -o -iname '*.mov' -o -iname '*.mkv' -o -iname '*.webm' \) -print0)
+    else
+      while IFS= read -r -d '' f; do FILES+=("$f"); done < <(
+        find "$p" -maxdepth 1 -type f \( -iname '*.mp4' -o -iname '*.mov' -o -iname '*.mkv' -o -iname '*.webm' \) -print0)
+    fi
   elif [[ -f "$p" ]]; then
     FILES+=("$p")
   else

@@ -142,21 +142,17 @@ function Remove-AvifBackground {
                         $seqDir = Join-Path $OutputDir ($f.BaseName + '_frames')
                         New-Item -ItemType Directory -Force -Path $seqDir | Out-Null
                         $seqPattern = Join-Path $seqDir 'frame_%06d.png'
-                        & ffmpeg -y -hide_banner -loglevel error -i $f.FullName @mapArgs -vf $keyFilter -vsync 0 $seqPattern
-                        if ($LASTEXITCODE -ne 0) { throw "ffmpeg colorkey failed for: $($f.Name)" }
+                        Invoke-AvifNative ffmpeg -y -hide_banner -loglevel error -i $f.FullName @mapArgs -vf $keyFilter -vsync 0 $seqPattern
                     }
                     else {
-                        & ffmpeg -y -hide_banner -loglevel error -i $f.FullName @mapArgs -vf $keyFilter `
-                            -pix_fmt yuva420p -c:v libsvtav1 -crf 28 -preset 6 $outPath
-                        if ($LASTEXITCODE -ne 0) { throw "ffmpeg colorkey failed for: $($f.Name)" }
+                        Invoke-AvifNative ffmpeg -y -hide_banner -loglevel error -i $f.FullName @mapArgs -vf $keyFilter `
+                            -pix_fmt yuva420p '-c:v' libsvtav1 -crf 28 -preset 6 $outPath
                     }
                 }
                 else {
-                    & ffmpeg -y -hide_banner -loglevel error -i $f.FullName @mapArgs -vf $keyFilter -frames:v 1 $tmpKeyed
-                    if ($LASTEXITCODE -ne 0) { throw "ffmpeg colorkey failed for: $($f.Name)" }
+                    Invoke-AvifNative ffmpeg -y -hide_banner -loglevel error -i $f.FullName @mapArgs -vf $keyFilter '-frames:v' 1 $tmpKeyed
                     if ($OutputFormat -eq 'avif') {
-                        & magick $tmpKeyed $outPath
-                        if ($LASTEXITCODE -ne 0) { throw "ImageMagick failed encoding AVIF: $($f.Name)" }
+                        Invoke-AvifNative magick $tmpKeyed $outPath
                     }
                     else {
                         Move-Item -Force $tmpKeyed $outPath
@@ -188,13 +184,10 @@ function Remove-AvifBackground {
                 }
 
                 if (-not $isAnimated) {
-                    & magick $f.FullName $tmpIn
-                    if ($LASTEXITCODE -ne 0) { throw "ImageMagick failed converting input: $($f.Name)" }
-                    & $rembgExe i @rembgArgs $tmpIn $tmpOut
-                    if ($LASTEXITCODE -ne 0) { throw "rembg failed for: $($f.Name)" }
+                    Invoke-AvifNative magick $f.FullName $tmpIn
+                    Invoke-AvifNative $rembgExe i @rembgArgs $tmpIn $tmpOut
                     if ($OutputFormat -eq 'avif') {
-                        & magick $tmpOut $outPath
-                        if ($LASTEXITCODE -ne 0) { throw "ImageMagick failed encoding AVIF: $($f.Name)" }
+                        Invoke-AvifNative magick $tmpOut $outPath
                     }
                     else {
                         Move-Item -Force $tmpOut $outPath
@@ -206,11 +199,9 @@ function Remove-AvifBackground {
                     New-Item -ItemType Directory -Force -Path $tmpDirIn, $tmpDirOut | Out-Null
 
                     $patternIn = Join-Path $tmpDirIn 'frame_%06d.png'
-                    & ffmpeg -y -hide_banner -loglevel error -i $f.FullName @mapArgs -vsync 0 $patternIn
-                    if ($LASTEXITCODE -ne 0) { throw "ffmpeg frame extract failed for: $($f.Name)" }
+                    Invoke-AvifNative ffmpeg -y -hide_banner -loglevel error -i $f.FullName @mapArgs -vsync 0 $patternIn
 
-                    & $rembgExe p @rembgArgs $tmpDirIn $tmpDirOut
-                    if ($LASTEXITCODE -ne 0) { throw "rembg batch failed for: $($f.Name)" }
+                    Invoke-AvifNative $rembgExe p @rembgArgs $tmpDirIn $tmpDirOut
 
                     if ($OutputFormat -ne 'avif') {
                         $seqDir = Join-Path $OutputDir ($f.BaseName + '_frames')
@@ -220,9 +211,8 @@ function Remove-AvifBackground {
                     else {
                         $patternOut = Join-Path $tmpDirOut 'frame_%06d.png'
                         $fpsArg = if ($fpsText) { @('-framerate', $fpsText) } else { @() }
-                        & ffmpeg -y -hide_banner -loglevel error @fpsArg -i $patternOut `
-                            -pix_fmt yuva420p -c:v libsvtav1 -crf 28 -preset 6 $outPath
-                        if ($LASTEXITCODE -ne 0) { throw "ffmpeg encode failed for: $($f.Name)" }
+                        Invoke-AvifNative ffmpeg -y -hide_banner -loglevel error @fpsArg -i $patternOut `
+                            -pix_fmt yuva420p '-c:v' libsvtav1 -crf 28 -preset 6 $outPath
                     }
 
                     if (-not $KeepTemp) {

@@ -27,7 +27,7 @@ function Convert-ToAvif {
     Default 18. 24-35 is a common "good enough for chat" range.
 
 .PARAMETER Preset
-    SVT-AV1 speed/quality tradeoff. 0 = slowest/best ... 12 = fastest/worst.
+    SVT-AV1 speed/quality tradeoff. 0 = slowest/best ... 13 = fastest/worst.
     Default 4. 6-8 is a good balance for batches.
 
 .PARAMETER MaxWidth
@@ -137,17 +137,15 @@ function Convert-ToAvif {
             $vf += ",format=yuv420p"
 
             # CPU encode with SVT-AV1 (works without GPU AV1 support).
-            & ffmpeg -y -hide_banner -loglevel error `
+            Invoke-AvifNative ffmpeg -y -hide_banner -loglevel error `
                 -i $f.FullName `
                 -an `
                 -vf $vf `
-                -c:v libsvtav1 `
+                '-c:v' libsvtav1 `
                 -preset $Preset `
-                -crf $Crf -b:v 0 `
+                -crf $Crf '-b:v' 0 `
                 -svtav1-params "tune=0:fast-decode=1" `
                 $out
-
-            if ($LASTEXITCODE -ne 0) { throw "ffmpeg failed converting: $($f.Name)" }
 
             $elapsed = [int]((Get-Date) - $fileStart).TotalSeconds
             Write-Host ("Finished: {0} (elapsed {1})" -f $out, (Format-AvifDuration $elapsed))

@@ -31,14 +31,16 @@ $files = @(
     'Public/Remove-AvifBackground.ps1'
 )
 
-# Pick the user module directory for the running PowerShell edition.
-$userModuleDir = ($env:PSModulePath -split [IO.Path]::PathSeparator |
-    Where-Object { $_ -like "*$([IO.Path]::DirectorySeparatorChar)Modules" -and $_ -like "*$([Environment]::UserName)*" } |
-    Select-Object -First 1)
-if (-not $userModuleDir) {
+# Pick the user module directory for the running PowerShell edition + OS.
+# ($IsWindows is undefined on Windows PowerShell 5.1, where Major is 5.)
+if ($IsWindows -or $PSVersionTable.PSVersion.Major -lt 6) {
     $docs = [Environment]::GetFolderPath('MyDocuments')
     $editionDir = if ($PSVersionTable.PSEdition -eq 'Core') { 'PowerShell' } else { 'WindowsPowerShell' }
     $userModuleDir = Join-Path (Join-Path $docs $editionDir) 'Modules'
+}
+else {
+    # PowerShell 7+ on macOS / Linux.
+    $userModuleDir = Join-Path $HOME '.local/share/powershell/Modules'
 }
 
 $dest = Join-Path $userModuleDir 'AvifTools'
