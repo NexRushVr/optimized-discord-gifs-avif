@@ -58,6 +58,19 @@ jobs:
           bash ../bin/avifconvert --crf 35 --fps 24 --max-width 120
           test -f avif-conversions/t.avif
           file avif-conversions/t.avif | grep -iq avif
+      - name: bash avifconvert target-size mode lands under target
+        run: |
+          cd ci
+          # testsrc (flat, highly compressible) keeps this gate stable across ffmpeg/SVT
+          # versions; the overshoot+correction path is covered by the project's local tests.
+          ffmpeg -y -hide_banner -loglevel error -f lavfi -i "testsrc=size=640x360:rate=30:duration=2" -pix_fmt yuv420p tgt.mp4
+          bash ../bin/avifconvert --target-mb 0.3 --preset 10 -o tgt-out tgt.mp4
+          sz=$(wc -c < tgt-out/tgt.avif | tr -d ' ')
+          echo "size=$sz target=314572"
+          test "$sz" -le 314572
+          # --plan is a dry run: it must not write an output file
+          bash ../bin/avifconvert --target-mb 0.3 --plan -o plan-out tgt.mp4
+          test ! -e plan-out/tgt.avif
       - name: PowerShell module produces a valid AVIF
         shell: pwsh
         run: |
@@ -67,3 +80,15 @@ jobs:
           Convert-ToAvif -Path ci-ps/t.mp4 -Crf 35 -Fps 24 -OutputDir ci-ps/out
           if (-not (Test-Path ci-ps/out/t.avif)) { throw "PowerShell encode produced no output." }
           Write-Host ("OK: {0} bytes" -f (Get-Item ci-ps/out/t.avif).Length)
+      - name: PowerShell target-size mode lands under target
+        shell: pwsh
+        run: |
+          Import-Module ./module/AvifTools/AvifTools.psd1 -Force
+          ffmpeg -y -hide_banner -loglevel error -f lavfi -i "testsrc=size=640x360:rate=30:duration=2" -pix_fmt yuv420p ci-ps/tgt.mp4
+          Convert-ToAvif -Path ci-ps/tgt.mp4 -TargetSizeMB 0.3 -Preset 10 -OutputDir ci-ps/tgt-out
+          $sz = (Get-Item ci-ps/tgt-out/tgt.avif).Length
+          Write-Host ("size={0} target={1}" -f $sz, [int](0.3 * 1MB))
+          if ($sz -gt 0.3 * 1MB) { throw "target-size output $sz exceeds target." }
+          # -Plan is a dry run: it must not write an output file
+          Convert-ToAvif -Path ci-ps/tgt.mp4 -TargetSizeMB 0.3 -Plan -OutputDir ci-ps/plan-out
+          if (Test-Path ci-ps/plan-out/tgt.avif) { throw "-Plan should not have produced output." }

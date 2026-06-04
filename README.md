@@ -140,6 +140,47 @@ avifconvert --preset 8 -o out clip1.mov clip2.mp4
 | `-OutputDir` | `-o/--out` | `avif-conversions` | Output folder. |
 | `-Recurse` | `-r/--recurse` | off | Descend into subfolders. |
 | `-Force` | `-f/--force` | off | Overwrite existing outputs. |
+| `-TargetSizeMB` | `--target-mb` | off | Aim for ~N MB instead of a fixed quality ([see below](#target-a-file-size)). |
+| `-Levers` | `--levers` | all | Knobs target mode may turn: `Quality,Resolution,Fps`. |
+| `-MinWidth` | `--min-width` | 480 | Resolution floor for target-mode auto-downscale. |
+| `-MinFps` | `--min-fps` | 24 | Frame-rate floor for target-mode auto fps drop. |
+| `-Plan` | `--plan` | off | Print the target-mode plan and exit (no encode). |
+
+### Target a file size
+
+Got a 25 MB clip but a 10 MB upload limit? Give a target and let the tool pick the settings:
+
+```powershell
+# PowerShell
+avifconvert clip.mp4 -TargetSizeMB 10                            # aim for ~10 MB, auto-tune the rest
+avifconvert clip.mp4 -TargetSizeMB 5 -Plan                       # just show the plan, don't encode
+avifconvert *.mp4    -TargetSizeMB 8 -Levers Quality,Resolution  # may shrink, but keep the fps
+```
+
+```bash
+# macOS / Linux
+avifconvert --target-mb 10 clip.mp4
+avifconvert --target-mb 5 --plan clip.mp4
+avifconvert --target-mb 8 --levers quality,resolution *.mp4
+```
+
+The tool reads each clip's duration, computes the bitrate that fills your byte budget, then **verifies the result and re-encodes once or twice if it overshoots** (SVT-AV1's rate control can run over on busy footage, so the math alone isn't trusted). Because the size is fixed by the budget, spending it on *fewer* pixels looks sharper — so when the budget is tight it turns these knobs, in order:
+
+1. **Quality** — accept the bitrate the budget allows (always first).
+2. **Resolution** — downscale so the same bytes cover fewer pixels, down to `-MinWidth` (default 480). This is the underrated lever: a smaller, crisp clip beats a full-size blurry one *at the same file size*.
+3. **Fps** — drop the frame rate, down to `-MinFps` (default 24), only if it's still starved at the resolution floor.
+
+Use `-Levers` / `--levers` to pick which knobs it may turn (e.g. keep the source frame rate with `Quality,Resolution`). `-Plan` / `--plan` prints the chosen bitrate, resolution, fps, and estimated size **without encoding** — a dry run to sanity-check before committing.
+
+```text
+Planning: clip.mp4  (target 10.00 MB, 12.5s clip)
+  bitrate  -> 6710 kbps
+  width    -> 1280x720  (from 1920x1080)
+  fps      -> keep 60
+  est. bpp -> 0.0606
+```
+
+> Sizes are MB the way Windows Explorer counts them (1024-based), and the encoder aims a few percent under, so a `-TargetSizeMB 10` file lands safely below a 10 MB limit. In this mode `-Crf` is ignored — the bitrate is chosen for you. Target mode needs `ffprobe` (it ships with ffmpeg).
 
 ### Remove backgrounds → transparent AVIF
 
@@ -182,6 +223,7 @@ export PATH="$HOME/.local/bin:$PATH"
 ## How it works
 
 - **Encoding:** `ffmpeg -c:v libsvtav1 -crf <q> -preset <p> -svtav1-params tune=0:fast-decode=1`, with `format=yuv420p` and an optional `scale` filter. Audio is dropped (`-an`) since AVIF is silent.
+- **Target size:** `ffprobe` reads the duration; the budget sets the bitrate (`-b:v`); a planner picks resolution/fps from a bits-per-pixel estimate; then a measure-and-correct loop re-encodes (scaling the bitrate by the clip's own bytes-per-kbps) until the file is under target. SVT-AV1 two-pass via `-pass` is intentionally avoided — it produced no usable stats log on current builds and didn't improve accuracy.
 - **Color keying:** `ffmpeg` `colorkey`/`chromakey` filters (+ optional `despill`), encoded to AVIF with an alpha channel (`yuva420p`).
 - **AI matting:** frames are extracted, run through `rembg`, and re-encoded as an animated AVIF.
 

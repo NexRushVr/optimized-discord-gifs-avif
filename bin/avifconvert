@@ -3,15 +3,28 @@
 # macOS / Linux native version. (Windows users: use the AvifTools PowerShell module.)
 #
 # Requires: ffmpeg built with libsvtav1  (macOS: `brew install ffmpeg`)
+#           ffprobe (ships with ffmpeg) — only needed for --target-mb
 set -euo pipefail
 
 FPS=60
+FPS_SET=0
 CRF=18
+CRF_SET=0
 PRESET=4
 OUTDIR="avif-conversions"
 MAXWIDTH=0
+TARGET_MB=0
+MINWIDTH=480
+MINFPS=24
+LEVERS="quality,resolution,fps"
+PLAN=0
 RECURSE=0
 FORCE=0
+# Set later; initialised so `set -u` is happy if target mode is off.
+TARGET_ON=0
+ALLOW_DOWN=1
+ALLOW_FPS=1
+LAST_SIZE=0
 declare -a INPUTS=()
 
 usage() {
@@ -31,6 +44,16 @@ OPTIONS:
   -f, --force     Overwrite existing .avif outputs
   -h, --help      Show this help
 
+TARGET A FILE SIZE (instead of a fixed --crf):
+  --target-mb N   Aim for ~N MB (1024-based). Picks a bitrate from each clip's
+                  duration, then verifies & re-encodes if it overshoots.
+  --levers LIST   Which knobs target mode may turn, comma-separated. Order is fixed
+                  (quality, then resolution, then fps); this toggles which are allowed.
+                  Default: quality,resolution,fps. e.g. --levers quality,resolution
+  --min-width N   Resolution floor for auto-downscale (default 480).
+  --min-fps N     Frame-rate floor for auto fps reduction (default 24).
+  --plan          Print the plan (bitrate/resolution/fps/est. size) and stop; no encode.
+
 PATHS:
   Files or directories. Defaults to the current directory.
 
@@ -38,19 +61,26 @@ EXAMPLES:
   avifconvert
   avifconvert --crf 30 --fps 30 --max-width 480
   avifconvert -o out --preset 8 clip1.mov clip2.mp4
+  avifconvert --target-mb 10 clip.mp4
+  avifconvert --target-mb 5 --levers quality,resolution --plan big.mp4
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --fps)       FPS="$2"; shift 2 ;;
-    --crf)       CRF="$2"; shift 2 ;;
-    --preset)    PRESET="$2"; shift 2 ;;
-    --max-width) MAXWIDTH="$2"; shift 2 ;;
-    -o|--out)    OUTDIR="$2"; shift 2 ;;
+    --fps)        FPS="$2"; FPS_SET=1; shift 2 ;;
+    --crf)        CRF="$2"; CRF_SET=1; shift 2 ;;
+    --preset)     PRESET="$2"; shift 2 ;;
+    --max-width)  MAXWIDTH="$2"; shift 2 ;;
+    --target-mb)  TARGET_MB="$2"; shift 2 ;;
+    --levers)     LEVERS="$2"; shift 2 ;;
+    --min-width)  MINWIDTH="$2"; shift 2 ;;
+    --min-fps)    MINFPS="$2"; shift 2 ;;
+    --plan)       PLAN=1; shift ;;
+    -o|--out)     OUTDIR="$2"; shift 2 ;;
     -r|--recurse) RECURSE=1; shift ;;
-    -f|--force)  FORCE=1; shift ;;
-    -h|--help)   usage; exit 0 ;;
+    -f|--force)   FORCE=1; shift ;;
+    -h|--help)    usage; exit 0 ;;
     --) shift; while [[ $# -gt 0 ]]; do INPUTS+=("$1"); shift; done ;;
     -*) echo "Unknown option: $1" >&2; usage; exit 2 ;;
     *)  INPUTS+=("$1"); shift ;;
@@ -59,11 +89,122 @@ done
 
 command -v ffmpeg >/dev/null 2>&1 || { echo "Error: 'ffmpeg' not found on PATH." >&2; exit 1; }
 
+# Is target-size mode on? (--target-mb may be fractional, so compare with awk.)
+TARGET_ON=$(awk -v t="$TARGET_MB" 'BEGIN{print (t>0)?1:0}')
+if [[ $TARGET_ON -eq 1 ]]; then
+  command -v ffprobe >/dev/null 2>&1 || { echo "Error: 'ffprobe' not found on PATH (needed for --target-mb)." >&2; exit 1; }
+  [[ $CRF_SET -eq 1 ]] && echo "Note: --crf is ignored in target-size mode; bitrate is chosen to hit --target-mb ($TARGET_MB MB)." >&2
+  LEVERS=$(printf '%s' "$LEVERS" | tr '[:upper:]' '[:lower:]')
+  ALLOW_DOWN=0; ALLOW_FPS=0
+  case ",$LEVERS," in *,resolution,*) ALLOW_DOWN=1 ;; esac
+  case ",$LEVERS," in *,fps,*) ALLOW_FPS=1 ;; esac
+fi
+
 [[ ${#INPUTS[@]} -eq 0 ]] && INPUTS=(".")
 
 mkdir -p "$OUTDIR"
 
 fmt_dur() { printf '%02d:%02d:%02d' $(( $1/3600 )) $(( ($1%3600)/60 )) $(( $1%60 )); }
+
+# Human-readable byte size (MB/KB/B).
+human() { awk -v b="$1" 'BEGIN{ if(b>=1048576) printf "%.2f MB", b/1048576; else if(b>=1024) printf "%.0f KB", b/1024; else printf "%d B", b }'; }
+
+# Probe a clip into globals W H FPS_SRC DUR.
+probe() {
+  local f="$1" avg rr
+  W=$(ffprobe -v error -select_streams v:0 -show_entries stream=width  -of csv=p=0 "$f")
+  H=$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$f")
+  avg=$(ffprobe -v error -select_streams v:0 -show_entries stream=avg_frame_rate -of csv=p=0 "$f")
+  rr=$(ffprobe  -v error -select_streams v:0 -show_entries stream=r_frame_rate   -of csv=p=0 "$f")
+  DUR=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$f")
+  FPS_SRC=$(awk -v a="$avg" -v r="$rr" \
+    'function val(x,  n,p){n=split(x,p,"/"); if(n==2){ if(p[2]+0==0) return 0; return p[1]/p[2]} return x+0}
+     BEGIN{ v=val(a); if(v<=0) v=val(r); print v }')
+}
+
+# Plan bitrate/resolution/fps for a byte target into globals
+# STARTW STARTH STARTF PW PH PF BPP BUDGET DOWN FPSD TIGHT. Sets STARTW=ERR on bad input.
+# Mirrors Get-AvifTargetPlan in the PowerShell module — keep them in sync.
+plan_one() {
+  local tb="$1" rfps=0
+  [[ $FPS_SET -eq 1 ]] && rfps=$FPS
+  read -r STARTW STARTH STARTF PW PH PF BPP BUDGET DOWN FPSD TIGHT < <(awk \
+    -v tb="$tb" -v dur="$DUR" -v sw="$W" -v sh="$H" -v sfps="$FPS_SRC" \
+    -v rfps="$rfps" -v maxw="$MAXWIDTH" -v minw="$MINWIDTH" -v minf="$MINFPS" \
+    -v ad="$ALLOW_DOWN" -v af="$ALLOW_FPS" -v gb="0.05" '
+    function evenf(x,  i){ i=int(x); if(i%2!=0) i--; if(i<2) i=2; return i }
+    BEGIN{
+      if(dur<=0 || sw<=0 || sh<=0){ print "ERR"; exit }
+      scap=int(sfps); if(scap<sfps) scap++; if(scap<1) scap=1     # ceil(source fps)
+      if(rfps>0){ startf=(rfps<scap)?rfps:scap } else { startf=scap }
+      if(startf<1) startf=1
+      startw=sw; if(maxw>0 && maxw<startw) startw=maxw
+      asp=sh/sw
+      startw=evenf(startw); starth=evenf(startw*asp)
+      budget=(tb*8.0)/dur/1000.0                                  # kbps to fill target
+      pw=startw; ph=starth; pf=startf
+      bpp=(budget*1000.0)/(pw*ph*pf)
+      # Lever 2 — resolution.
+      if(bpp<gb && ad==1 && startw>minw){
+        desired=(budget*1000.0)/(gb*pf)
+        scale=sqrt(desired/(startw*starth))
+        if(scale<1){
+          nw=startw*scale; if(nw<minw) nw=minw; if(nw>startw) nw=startw
+          pw=evenf(nw); ph=evenf(pw*asp)
+          bpp=(budget*1000.0)/(pw*ph*pf)
+        }
+      }
+      # Lever 3 — fps.
+      if(bpp<gb && af==1 && pf>minf){
+        needf=(budget*1000.0)/(pw*ph*gb)
+        nf=needf; if(nf<minf) nf=minf; if(nf>pf) nf=pf
+        pf=int(nf); if(pf<1) pf=1
+        bpp=(budget*1000.0)/(pw*ph*pf)
+      }
+      down=(pw<startw)?1:0; fpsd=(pf<startf)?1:0; tight=(bpp<gb)?1:0
+      printf "%d %d %d %d %d %d %.4f %d %d %d %d\n", startw,starth,startf,pw,ph,pf,bpp,int(budget+0.5),down,fpsd,tight
+    }')
+}
+
+print_plan() {
+  local base="$1" tb="$2"
+  echo "Planning: $base  (target $(human "$tb"), ${DUR}s clip)"
+  echo "  bitrate  -> ${BUDGET} kbps"
+  if [[ $DOWN -eq 1 ]]; then echo "  width    -> ${PW}x${PH}  (from ${STARTW}x${STARTH})"; else echo "  width    -> keep ${PW}x${PH}"; fi
+  if [[ $FPSD -eq 1 ]]; then echo "  fps      -> ${PF}  (from ${STARTF})"; else echo "  fps      -> keep ${PF}"; fi
+  echo "  est. bpp -> ${BPP}"
+  if [[ $TIGHT -eq 1 ]]; then
+    echo "  note     -> budget is tight even at the floors; output may look soft (raise the target, or lower --min-width/--min-fps)."
+  fi
+}
+
+# Single-pass ABR, then re-encode if it overshoots. SVT-AV1's rate control can run
+# ~10-25% over the requested bitrate on busy content, so we measure and correct using
+# this clip's own bytes-per-kbps. Result in LAST_SIZE.
+encode_target() {
+  local f="$1" out="$2" tb="$3"
+  local vf="fps=${PF},scale='min(${PW},iw)':-2,format=yuv420p"
+  local aim req sz attempt err
+  err="$(mktemp)"
+  aim=$(awk -v t="$tb" 'BEGIN{printf "%d", t*0.96}')
+  req=$(awk -v b="$BUDGET" 'BEGIN{v=b*0.95; if(v<1)v=1; printf "%d", v}')
+  for attempt in 1 2 3; do
+    # SVT-AV1 prints a banner to stderr regardless of -loglevel; capture stderr and
+    # only surface it if the encode actually fails.
+    if ! ffmpeg -y -hide_banner -loglevel error -i "$f" -an -vf "$vf" \
+        -c:v libsvtav1 -preset "$PRESET" -b:v "${req}k" \
+        -svtav1-params "tune=0:fast-decode=1" "$out" 2>"$err"; then
+      cat "$err" >&2; rm -f "$err"
+      echo "Error: ffmpeg failed encoding $f" >&2; exit 1
+    fi
+    sz=$(wc -c < "$out" | tr -d ' ')
+    if [[ "$sz" -le "$tb" ]]; then break; fi
+    req=$(awk -v a="$sz" -v r="$req" -v aim="$aim" 'BEGIN{eff=a/r; v=aim/eff; if(v<1)v=1; printf "%d", v}')
+    echo "  got $(human "$sz") (exceeds target); re-encoding at ${req} kbps"
+  done
+  rm -f "$err"
+  LAST_SIZE="$sz"
+}
 
 # Gather input files.
 declare -a FILES=()
@@ -101,9 +242,31 @@ for f in "${FILES[@]}"; do
   base="$(basename "$f")"; base="${base%.*}"
   out="$OUTDIR/$base.avif"
 
-  if [[ -e "$out" && $FORCE -eq 0 ]]; then
+  if [[ -e "$out" && $FORCE -eq 0 && $PLAN -eq 0 ]]; then
     echo "Skipping (already exists): $out"
     skipped=$((skipped+1))
+    continue
+  fi
+
+  if [[ $TARGET_ON -eq 1 ]]; then
+    probe "$f"
+    tb=$(awk -v m="$TARGET_MB" 'BEGIN{printf "%d", m*1048576}')
+    plan_one "$tb"
+    if [[ "$STARTW" == "ERR" ]]; then
+      echo "Skipping (could not determine duration/size): $f" >&2
+      continue
+    fi
+    print_plan "$(basename "$f")" "$tb"
+    if [[ $PLAN -eq 1 ]]; then continue; fi
+
+    file_start=$(date +%s)
+    encode_target "$f" "$out" "$tb"
+    if [[ "$LAST_SIZE" -le "$tb" ]]; then verdict="under"; else verdict="OVER"; fi
+    echo "Finished: $out -> $(human "$LAST_SIZE") ($verdict $(human "$tb") target, elapsed $(fmt_dur $(( $(date +%s) - file_start )) ))"
+    if [[ "$LAST_SIZE" -gt "$tb" ]]; then
+      echo "  warning: could not get under $(human "$tb") after 3 attempts (smallest $(human "$LAST_SIZE")). Lower --min-width/--min-fps, allow more --levers, or raise the target." >&2
+    fi
+    converted=$((converted+1))
     continue
   fi
 
