@@ -5,6 +5,8 @@
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
 ![Shells](https://img.shields.io/badge/shells-PowerShell%20%7C%20bash-5391FE)
 
+> **AI-assisted:** built with help from AI coding tools.
+
 Turn videos into tiny, crisp, looping **AVIF** clips — the modern replacement for bloated GIFs — and optionally strip their backgrounds. Built around `ffmpeg` + **SVT-AV1**, so it runs on any machine (no GPU required), on **Windows, macOS, and Linux**.
 
 > AVIF plays inline in modern browsers (and many chat apps) as a silent looping animation, at a **fraction of a GIF's size** and far better quality — a 5 MB GIF is often a ~300 KB AVIF. Animated-AVIF support varies by client and version, so check [Compatibility](#compatibility) for where it autoplays today.
